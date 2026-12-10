@@ -2146,13 +2146,27 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
    });
 }
 
-/// `phoenix.ui.addServerListButton`: a button under Home in the server list.
-/// `update` changes its label until it is removed. Where the server list was
-/// not hooked, it returns a handle that does nothing.
+/// Builds `phoenix.ui.addServerListButton`, checking the rail when a plugin
+/// calls it.
+pub fn server_list_button<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   ready: fn() -> bool,
+) -> rquickjs::Result<Function<'js>> {
+   let owner = plugin.to_owned();
+   Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+      add_server_list_button(&ctx, &owner, &options, ready())
+   })
+}
+
+/// A button under Home in the server list.
+/// `update` changes its label or icon until it is removed. On builds without
+/// the server list hook, the handle does nothing.
 fn add_server_list_button<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
    options: &Object<'js>,
+   available: bool,
 ) -> rquickjs::Result<Function<'js>> {
    use server_list::Button;
 
@@ -2160,21 +2174,12 @@ fn add_server_list_button<'js>(
 
    let label = options.get::<_, String>("label")?;
    let on_press = options.get::<_, Function<'js>>("onPress")?;
-   if !server_list::ready() || ctx.userdata::<Desktop<'js>>().is_none() {
+   if !available || ctx.userdata::<Desktop<'js>>().is_none() {
       return noop_handle(ctx);
    }
+   let icon = options.get::<_, Option<String>>("icon")?;
+   let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
    let id = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
-   // Whether the button is still registered, read before drawing anew.
-   let held = move |ctx: &Ctx<'js>| {
-      ctx.userdata::<Desktop<'js>>().is_some_and(|registry| {
-         registry
-            .rail_buttons
-            .borrow()
-            .iter()
-            .any(|(known, ..)| *known == id)
-      })
-   };
-
    // The handle is whole before the button shows, so a failure leaves none.
    let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
       let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
@@ -2191,14 +2196,11 @@ fn add_server_list_button<'js>(
       "update",
       Function::new(
          ctx.clone(),
-         move |ctx: Ctx<'js>, patch: Object<'js>| -> rquickjs::Result<()> {
-            // Read first: a `label` getter may remove the button.
+         move |patch: Object<'js>| -> rquickjs::Result<()> {
+            // A getter can update or remove this button before the patch is applied.
             let label = patch.get::<_, Option<String>>("label")?;
-            if let Some(label) = label
-               && held(&ctx)
-            {
-               server_list::set(Button { id, label });
-            }
+            let icon = patch.get::<_, Option<String>>("icon")?;
+            server_list::update(id, label, icon);
             Ok(())
          },
       )?,
@@ -2212,7 +2214,12 @@ fn add_server_list_button<'js>(
       .borrow_mut()
       .push((id, plugin.to_owned(), on_press));
    drop(registry);
-   server_list::set(Button { id, label });
+   server_list::set(Button {
+      id,
+      label,
+      icon: icon.and_then(server_list::icon_path),
+      priority,
+   });
    Ok(remove)
 }
 
@@ -2639,12 +2646,9 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          add_server_tooltip(&ctx, &tooltip_owner, &options)
       })?,
    )?;
-   let rail_owner = plugin.to_owned();
    ui.set(
       "addServerListButton",
-      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
-         add_server_list_button(&ctx, &rail_owner, &options)
-      })?,
+      server_list_button(ctx, plugin, server_list::ready)?,
    )?;
 
    let action_owner = plugin.to_owned();

@@ -1651,10 +1651,19 @@ declare namespace Phoenix {
       /// server the pointer stopped on from one it swept past (not from one it then left).
       isLatest?(guildId: string): boolean;
     };
-    /// A button under Home in the server list, labeled `label`. Desktop only, absent on runtimes
-    /// from before it, and a no-op where the server list could not be hooked. `update` changes the
-    /// label (only `label` is read).
-    addServerListButton?(options: { label: string; onPress(): void }): ButtonRemover;
+    /// A button under Home in the desktop server list. An icon draws in a circle with the label
+    /// as its tooltip where supported. Omit the icon to show the label. The label also appears
+    /// when the build cannot render icons.
+    /// `update` changes the label or icon. An empty icon restores the label. Older runtimes may
+    /// omit this method or only draw labels. The handle is inert where the rail is unavailable.
+    addServerListButton?(options: {
+      label: string;
+      /// A Mana drawable such as `res://ic_mana_bookmark`, or inline SVG source.
+      icon?: Icon;
+      /// Lower values appear closer to Home. Defaults to 0. Ties keep registration order.
+      priority?: number;
+      onPress(): void;
+    }): ButtonRemover;
     /// A row in the message long-press menu, above Delete. The menu closes on press.
     addMessageAction(options: {
       label: string;
