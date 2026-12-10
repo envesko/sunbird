@@ -896,7 +896,12 @@ impl Platform for Desktop {
                toolbar::set(id, icon, label, 0);
             }
          },
-         Some(MountSlot::ServerList) => server_list::set(server_list::Button { id, label }),
+         Some(MountSlot::ServerList) => server_list::set(server_list::Button {
+            id,
+            label,
+            icon: button.icon.as_ref().and_then(icons::path),
+            priority: 0,
+         }),
          Some(MountSlot::GifPicker) => gif_picker::set_button(
             buttons::Button {
                id,

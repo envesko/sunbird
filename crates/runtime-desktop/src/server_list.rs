@@ -26,9 +26,11 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
+use phoenix_runtime::IconSpec;
 use phoenix_sigs::locate::rail;
 
 use crate::{
+   composer::buttons,
    gpui::{
       self,
       RawAnyElement,
@@ -44,6 +46,7 @@ use crate::{
       v_stack,
       write_any,
    },
+   icons,
    js,
    mana_theme::{
       color_to_hsla,
@@ -54,8 +57,19 @@ use crate::{
 
 /// A plugin's button, as drawn.
 pub struct Button {
-   pub id:    u64,
-   pub label: String,
+   pub id:       u64,
+   pub label:    String,
+   pub icon:     Option<&'static str>,
+   pub priority: i32,
+}
+
+/// Resolves a JavaScript button's icon once, outside the render loop.
+pub fn icon_path(icon: String) -> Option<&'static str> {
+   if icon.starts_with("res://ic_mana_") {
+      icons::path(&IconSpec::Mana(icon))
+   } else {
+      icons::register(&icon)
+   }
 }
 
 /// `fn(out, &Rail, index, u32, bool, window, cx) -> out`, with one more
@@ -96,6 +110,7 @@ const JUSTIFY_CENTER: u8 = 4;
 const CURSOR_POINTING_HAND: u8 = 5;
 /// A server's icon is this wide, and so are the buttons.
 const BUTTON_PX: f32 = 48.0;
+const ICON_PX: f32 = 22.0;
 const FONT_PX: f32 = 11.0;
 const SEMIBOLD: f32 = 600.0;
 
@@ -160,15 +175,33 @@ pub fn ready() -> bool {
 /// Adds or replaces the button with `button.id` and redraws.
 pub fn set(button: Button) {
    let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
-   // A new label can wrap to another line, so Home's height changes too.
    if let Some(known) = buttons.iter_mut().find(|known| known.id == button.id) {
       *known = button;
    } else {
       buttons.push(button);
    }
+   buttons.sort_by_key(|button| button.priority);
    drop(buttons);
-   REMEASURE.store(true, Ordering::Release);
-   invalidate();
+   layout_changed();
+}
+
+/// Applies a partial update only while the button is still mounted.
+pub fn update(id: u64, label: Option<String>, icon: Option<String>) {
+   if label.is_none() && icon.is_none() {
+      return;
+   }
+   let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
+   let Some(button) = buttons.iter_mut().find(|button| button.id == id) else {
+      return;
+   };
+   if let Some(label) = label {
+      button.label = label;
+   }
+   if let Some(icon) = icon {
+      button.icon = icon_path(icon);
+   }
+   drop(buttons);
+   layout_changed();
 }
 
 pub fn remove(ids: &[u64]) {
@@ -177,9 +210,14 @@ pub fn remove(ids: &[u64]) {
    buttons.retain(|button| !ids.contains(&button.id));
    if buttons.len() != before {
       drop(buttons);
-      REMEASURE.store(true, Ordering::Release);
-      invalidate();
+      layout_changed();
    }
+}
+
+// A wrapped label and a round icon can give Home different heights.
+fn layout_changed() {
+   REMEASURE.store(true, Ordering::Release);
+   invalidate();
 }
 
 pub fn invalidate() {
@@ -266,22 +304,33 @@ fn decorate(sret: *mut RawAnyElement) {
    }
    for button in buttons.iter() {
       if let Some(pill) = pill(button) {
-         column = push_div(column, pill);
+         column = if button.icon.is_some() {
+            buttons::push_with_tooltip(column, pill, button.id, &button.label, "sunbird-rail")
+         } else {
+            push_div(column, pill)
+         };
       }
    }
    drop(buttons);
    write_any(column, sret);
 }
 
-/// A button as wide as a server's icon, its label small and centered on the
-/// surface the server list's own controls use.
+/// A round icon or a centered label on the server list's own surface color.
 fn pill(button: &Button) -> Option<RawDiv> {
    let palette = sunbird_palette();
    let mut pill = h_row(0.0, false)?;
+   let icon = button
+      .icon
+      .and_then(|path| gpui::svg_any(path, gpui_px(ICON_PX), color_to_hsla(palette.icon, None)));
    style_div(&mut pill, |s| {
       s.length(s.at.size[0], gpui_px(BUTTON_PX));
-      s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(4.0));
-      s.lengths(&s.at.corner_radii, gpui_px(8.0));
+      if icon.is_some() {
+         s.length(s.at.size[1], gpui_px(BUTTON_PX));
+         s.lengths(&s.at.corner_radii, gpui_px(BUTTON_PX / 2.0));
+      } else {
+         s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(4.0));
+         s.lengths(&s.at.corner_radii, gpui_px(8.0));
+      }
       s.set(s.at.justify_content, JUSTIFY_CENTER);
       s.set(s.at.align_items, ALIGN_CENTER);
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
@@ -293,24 +342,32 @@ fn pill(button: &Button) -> Option<RawDiv> {
       &format!("sunbird-server-list-button-{}", button.id),
       color_to_hsla(palette.bg_surface.mix(palette.text, 0.10), None),
    );
+   if let Some(mut icon) = icon {
+      if !push_any(&mut pill, &mut icon) {
+         return None;
+      }
+   } else {
+      let label = text_label(&button.label, color_to_hsla(palette.text_muted, None))?;
+      pill = push_div(pill, label);
+   }
+   // The id is never 0, so the data pointer is never null.
+   modal::listen_mouse_down(&mut pill, button.id as *mut u8, &PRESS_VTBL);
+   Some(pill)
+}
+
+fn text_label(text: &str, color: [f32; 4]) -> Option<RawDiv> {
    let mut label = raw_div()?;
    style_div(&mut label, |s| {
       s.length(s.at.font_size, gpui_px(FONT_PX));
       s.length(s.at.line_height, gpui_px(FONT_PX + 3.0));
-      s.hsla(s.at.text_color, color_to_hsla(palette.text_muted, None));
+      s.hsla(s.at.text_color, color);
       if let Some(field) = s.at.font_weight {
          // `Some(FontWeight(weight))`, laid out as `Some(f32)`.
          s.float(field, SEMIBOLD);
       }
    });
-   let mut text = str_to_any(&button.label)?;
-   if !push_any(&mut label, &mut text) {
-      return None;
-   }
-   pill = push_div(pill, label);
-   // The id is never 0, so the data pointer is never null.
-   modal::listen_mouse_down(&mut pill, button.id as *mut u8, &PRESS_VTBL);
-   Some(pill)
+   let mut text = str_to_any(text)?;
+   push_any(&mut label, &mut text).then_some(label)
 }
 
 /// A press on a button. It is zero-sized, so the button's id rides in its data
@@ -375,5 +432,94 @@ fn worker() -> Option<&'static mpsc::Sender<u64>> {
          log::warn!("server list: no thread for button presses: {err}");
          None
       },
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use rquickjs::{
+      Context,
+      Runtime,
+   };
+
+   use super::*;
+
+   fn assert_rows(expected: &[(&str, Option<&str>)]) {
+      assert_eq!(
+         BUTTONS
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| (b.label.as_str(), b.icon))
+            .collect::<Vec<_>>(),
+         expected
+      );
+   }
+
+   #[test]
+   fn mixed_plugin_buttons_keep_registration_order_and_partial_updates() {
+      let runtime = Runtime::new().unwrap();
+      let context = Context::full(&runtime).unwrap();
+      let wasm = phoenix_runtime::wasm::OWNED | 1;
+      let bell = Some("icons/Bell.svg");
+      set(Button {
+         id:       wasm,
+         label:    "Counts".to_owned(),
+         icon:     bell,
+         priority: 0,
+      });
+      context.with(|ctx| {
+         assert!(ctx.store_userdata(js::Desktop::default()).is_ok());
+         let ui = js::ui::desktop_ui_object(&ctx, "rail-test").unwrap();
+         ctx.globals().set("ui", ui.clone()).unwrap();
+         ctx.eval::<(), _>(
+            r#"
+            const absent = ui.addServerListButton({ label: "Hidden", onPress() {} });
+            absent.update({ get label() { throw new Error("inert handle read the patch"); } });
+            absent();
+         "#,
+         )
+         .unwrap();
+         assert_rows(&[("Counts", bell)]);
+         ui.set(
+            "addServerListButton",
+            js::ui::server_list_button(&ctx, "rail-test", || true).unwrap(),
+         )
+         .unwrap();
+         ctx.eval::<(), _>(
+            r#"
+            const onPress = () => {};
+            const activity = ui.addServerListButton({ label: "Activity", onPress });
+            const saved = ui.addServerListButton({
+               label: "Saved", priority: -1, icon: "res://ic_mana_bookmark", onPress
+            });
+            ui.addServerListButton({ label: "Later", priority: 10, onPress });
+            activity.update({ label: "Mentions" });
+         "#,
+         )
+         .unwrap();
+         update(wasm, Some("3 online".to_owned()), None);
+         assert_rows(&[
+            ("Saved", None),
+            ("3 online", bell),
+            ("Mentions", None),
+            ("Later", None),
+         ]);
+
+         update(wasm, None, Some(String::new()));
+         ctx.eval::<(), _>(
+            r#"
+            saved.update({ get icon() { saved(); return "res://ic_mana_bell"; } });
+            saved.update({ label: "Removed" });
+         "#,
+         )
+         .unwrap();
+         assert_rows(&[("3 online", None), ("Mentions", None), ("Later", None)]);
+         js::ui::unload_rail_buttons(&ctx.userdata::<js::Desktop<'_>>().unwrap(), "rail-test");
+         ctx.eval::<(), _>(r#"activity.update({ label: "Unloaded" })"#)
+            .unwrap();
+         assert_rows(&[("3 online", None)]);
+      });
+      remove(&[wasm]);
    }
 }

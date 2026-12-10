@@ -425,7 +425,7 @@ pub mod buttons {
       });
       for button in buttons.iter() {
          if let Some(cell) = icon_button(button, 0.0) {
-            ours = push_cell(ours, cell, button, "sunbird-composer");
+            ours = push_with_tooltip(ours, cell, button.id, &button.label, "sunbird-composer");
          }
       }
       drop(buttons);
@@ -451,7 +451,7 @@ pub mod buttons {
       });
       for button in buttons.iter() {
          if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS) {
-            ours = push_cell(ours, cell, button, "sunbird-account");
+            ours = push_with_tooltip(ours, cell, button.id, &button.label, "sunbird-account");
          }
       }
       drop(buttons);
@@ -462,15 +462,20 @@ pub mod buttons {
       unsafe { ptr::write(pair, push_div(div, ours)) };
    }
 
-   /// `row` with `cell` added, inside a tooltip of `button`'s label when
-   /// tooltips were found. `prefix` names the tooltip's element.
-   fn push_cell(mut row: RawDiv, cell: RawDiv, button: &Button, prefix: &str) -> RawDiv {
+   /// Adds a button to its parent, with its label as a tooltip where available.
+   pub fn push_with_tooltip(
+      mut parent: RawDiv,
+      cell: RawDiv,
+      id: u64,
+      label: &str,
+      prefix: &str,
+   ) -> RawDiv {
       match CLICKABLE.get() {
          Some(found) => {
-            push_any(&mut row, &mut tooltipped(cell, button, found, prefix));
-            row
+            push_any(&mut parent, &mut tooltipped(cell, id, label, found, prefix));
+            parent
          },
-         None => push_div(row, cell),
+         None => push_div(parent, cell),
       }
    }
 
@@ -522,11 +527,11 @@ pub mod buttons {
       })
    }
 
-   /// `cell` inside a Mana `Clickable` labeled `button.label`, which shows the
-   /// label as its tooltip above the button.
+   /// Wraps the cell in a Mana `Clickable` that shows the label above it.
    fn tooltipped(
       cell: RawDiv,
-      button: &Button,
+      id: u64,
+      label: &str,
       found: &clickable::Clickable,
       prefix: &str,
    ) -> RawAnyElement {
@@ -535,8 +540,8 @@ pub mod buttons {
       type IntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut u8) -> *mut RawAnyElement;
       let mut inner = std::mem::MaybeUninit::<RawAnyElement>::uninit();
       write_any(cell, inner.as_mut_ptr());
-      let id = gpui::intern_str(&format!("{prefix}-{}", button.id));
-      let mut label = gpui::SharedString::from_str(&button.label);
+      let id = gpui::intern_str(&format!("{prefix}-{id}"));
+      let mut label = gpui::SharedString::from_str(label);
       let mut built = gpui::Scratch::<CLICKABLE_CAP>::zeroed();
       let mut out = std::mem::MaybeUninit::<RawAnyElement>::uninit();
       // SAFETY: `found` was located and checked at install: `new` builds a
@@ -564,7 +569,7 @@ pub mod buttons {
    pub fn element(button: &Button) -> Option<RawAnyElement> {
       let cell = icon_button(button, 0.0)?;
       match CLICKABLE.get() {
-         Some(found) => Some(tooltipped(cell, button, found, "sunbird-gif")),
+         Some(found) => Some(tooltipped(cell, button.id, &button.label, found, "sunbird-gif")),
          None => gpui::div_any(cell),
       }
    }
